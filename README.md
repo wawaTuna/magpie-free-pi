@@ -78,7 +78,7 @@ Magpie provider plugins are OpenCode v1 plugins; this one is a thin adapter over
 
 - **Provider declaration.** `config` registers the provider as `@ai-sdk/openai-compatible` with `api: https://api.freepi.ai/v1`.
 - **Sign-in.** `auth` offers free-pi's GitHub device flow as an oauth method, plus a paste-a-JWT fallback for a token you already have.
-- **The loader's fetch is the reverse proxy.** free-pi's backend requires three things a normal OpenAI client doesn't send — `Authorization: Bearer <JWT>`, a stable per-install `x-session-id`, and `x-client-version` (the server blocks clients below a minimum version). The fetch injects all three, per account.
+- **The loader's fetch is the reverse proxy.** free-pi's backend requires three things a normal OpenAI client doesn't send — `Authorization: Bearer <JWT>`, a stable per-install `x-session-id`, and `x-client-version` (the server blocks clients below a minimum version with HTTP 426, before model routing). The fetch injects all three, per account. The version is not pinned: it is read from the `min`/`latest` fields of the same `/client-version` response that carries the catalogue, cached for about ten minutes and refreshed lazily, with the bundled constant only as a fallback. A floor the server raises later does not need a plugin update.
 - **Live catalogue.** `provider.models` maps free-pi's unauthenticated `/client-version` catalogue to Magpie's model shape (upstream has no `/v1/models`).
 - **Quota reporting.** `auth.usage` reads the account's `/me` record and reports today's window (used / 15,000 credits, refill time, USD left).
 

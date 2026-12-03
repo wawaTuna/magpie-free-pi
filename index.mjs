@@ -19,13 +19,14 @@
 import {
   FALLBACK_MODELS,
   FREEPI_BASE_URL,
-  FREEPI_CLIENT_VERSION,
   addAccount,
+  currentClientVersion,
   fetchCatalog,
   fetchMe,
   getSessionId,
   modelCaps,
   pollForToken,
+  refreshClientVersion,
   startDeviceFlow,
   submitConsent,
 } from "./free-pi-core.mjs";
@@ -187,17 +188,21 @@ const server = async () => {
         const auth = await getAuth().catch(() => undefined);
         const jwt = auth?.access || auth?.key;
         if (!jwt) return {};
+        // Refresh before handing Magpie the static header map. The fetch
+        // below refreshes again per request, so a floor that moves while
+        // the process is up still gets through.
+        const clientVersion = await refreshClientVersion();
         return {
           baseURL: API_BASE,
           apiKey: jwt,
-          headers: { "x-client-version": FREEPI_CLIENT_VERSION },
-          fetch: (input, init = {}) => {
+          headers: { "x-client-version": clientVersion },
+          fetch: async (input, init = {}) => {
             const headers = new Headers(
               init.headers ?? (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined),
             );
             headers.set("authorization", `Bearer ${jwt}`);
             headers.set("x-session-id", sessionId);
-            headers.set("x-client-version", FREEPI_CLIENT_VERSION);
+            headers.set("x-client-version", await refreshClientVersion());
             return fetch(input, { ...init, headers });
           },
         };
@@ -264,7 +269,7 @@ const server = async () => {
     "chat.headers": async (_input, output) => {
       output.headers ??= {};
       output.headers["x-session-id"] = sessionId;
-      output.headers["x-client-version"] = FREEPI_CLIENT_VERSION;
+      output.headers["x-client-version"] = currentClientVersion();
     },
   };
 };

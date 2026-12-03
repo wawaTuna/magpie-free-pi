@@ -28,9 +28,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 export const FREEPI_BASE_URL = (process.env.FREEPI_BASE_URL || "https://api.freepi.ai").replace(/\/+$/, "");
-// Sent as x-client-version. Must stay >= the server's `min` (0.6.2 when last
-// checked, 2026-11-09) or completions are refused by the forced-update gate.
-export const FREEPI_CLIENT_VERSION = "0.6.16";
+// Fallback sent as x-client-version until the first GET /client-version lands.
+// The server hard-blocks anything below the `min` it publishes there (HTTP 426
+// upgrade_required, before model routing), and that floor moves often — it
+// went 0.6.2 (2026-11-09) → 0.6.21 (2026-11-17) → 0.6.28 (2026-12-03) — so the
+// live value is resolved by refreshClientVersion() and this constant is only
+// what we send when that lookup has not succeeded yet.
+export let FREEPI_CLIENT_VERSION = "0.6.30";
 // free-pi's current consent version (free-pi-cli src/consent.ts). The login
 // flow records this version server-side before polling for the token.
 export const FREEPI_CONSENT_VERSION = "4";
@@ -121,7 +125,7 @@ export function getSessionId() {
 export function upstreamHeaders({ jwt, sessionId, extra } = {}) {
   const headers = {
     "x-session-id": sessionId || getSessionId(),
-    "x-client-version": FREEPI_CLIENT_VERSION,
+    "x-client-version": currentClientVersion(),
     ...extra,
   };
   if (jwt) headers.authorization = `Bearer ${jwt}`;
@@ -160,11 +164,69 @@ export function modelCaps(id) {
 
 let catalogCache = { at: 0, models: null };
 
+// The version the server currently accepts, learned from the same
+// /client-version response that carries the catalogue. `min` is the gate;
+// `latest` is what the official CLI reports, and the server has only ever
+// required >= min, so the higher of the two stays on the safe side of a
+// floor that moves between releases. clientVersionAt === 0 means "never
+// confirmed", so the fallback constant is still in force.
+let clientVersionAt = 0;
+
+const SEMVER = /^\d+\.\d+\.\d+$/;
+
+function semverRank(version) {
+  return version.split(".").map(Number);
+}
+
+/** The x-client-version currently in force (live value, else the fallback). */
+export function currentClientVersion() {
+  return FREEPI_CLIENT_VERSION;
+}
+
+/**
+ * Adopt `min`/`latest` from a /client-version body, keeping the higher one.
+ * Non-semver or missing fields leave the current value untouched, so a
+ * partial response can never blank the header.
+ */
+export function noteClientVersion(body) {
+  const versions = [body?.min, body?.latest].filter((v) => typeof v === "string" && SEMVER.test(v));
+  if (!versions.length) return FREEPI_CLIENT_VERSION;
+  versions.sort((a, b) => {
+    const [x, y] = [semverRank(a), semverRank(b)];
+    for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i];
+    return 0;
+  });
+  FREEPI_CLIENT_VERSION = versions.at(-1);
+  clientVersionAt = Date.now();
+  return FREEPI_CLIENT_VERSION;
+}
+
+/**
+ * Make sure the client version is fresh, refreshing it from /client-version
+ * at most once per maxAgeMs. A failed lookup keeps the last known value (or
+ * the fallback constant), so a blip can never take the header away.
+ */
+export async function refreshClientVersion(fetchImpl = fetch, { maxAgeMs = 10 * 60 * 1000 } = {}) {
+  if (clientVersionAt && Date.now() - clientVersionAt < maxAgeMs) return FREEPI_CLIENT_VERSION;
+  try {
+    const res = await fetchImpl(new URL("/client-version", FREEPI_BASE_URL), {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    noteClientVersion(await res.json());
+  } catch {
+    // keep the last known version
+  }
+  return FREEPI_CLIENT_VERSION;
+}
+
 /**
  * The live model catalogue. GET /client-version needs no auth and returns
- * { models: [{id, name, unavailable?, section?, stats_id?}] }.
- * Unavailable models are dropped; on any failure the last good list (or the
- * built-in snapshot) is returned instead of throwing.
+ * { min, latest, models: [{id, name, unavailable?, section?, stats_id?}] }.
+ * The same response carries the version floor, so it is recorded here and
+ * no second request is made for it. Unavailable models are dropped; on any
+ * failure the last good list (or the built-in snapshot) is returned instead
+ * of throwing.
  */
 export async function fetchCatalog(fetchImpl = fetch, { maxAgeMs = 5 * 60 * 1000 } = {}) {
   const now = Date.now();
@@ -175,6 +237,7 @@ export async function fetchCatalog(fetchImpl = fetch, { maxAgeMs = 5 * 60 * 1000
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const body = await res.json();
+    noteClientVersion(body);
     const models = (body?.models ?? [])
       .filter((m) => m && typeof m.id === "string" && !m.unavailable)
       .map((m) => ({ id: m.id, name: typeof m.name === "string" ? m.name : m.id, section: m.section }));

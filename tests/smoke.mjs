@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 // Isolate all ~/.free-pi state before the core reads homedir().
-process.env.HOME = mkdtempSync(join(tmpdir(), "magpie-free-pi-test-"));
+// os.homedir() reads USERPROFILE on Windows and HOME elsewhere, so both
+// have to point at the throwaway directory or the test sees the real
+// account pool.
+const isolatedHome = mkdtempSync(join(tmpdir(), "magpie-free-pi-test-"));
+process.env.HOME = isolatedHome;
+process.env.USERPROFILE = isolatedHome;
 delete process.env.FREEPI_JWT;
 
 const core = await import("../free-pi-core.mjs");
@@ -83,10 +88,19 @@ assert.equal(cfg.provider["free-pi"].npm, "@ai-sdk/openai-compatible");
 assert.deepEqual(hooks.auth.methods.map((m) => m.type), ["oauth", "api"]);
 assert.equal(hooks.auth.icon, pkg.magpie.icon, "auth.icon matches magpie.icon so the provider row shows the same icon");
 globalThis.fetch = async (url) =>
-  String(url).includes("/me") ? jsonRes(200, meRecord) : jsonRes(200, { models: [{ id: "deepseek-v4.1-flash", name: "V4.1" }] });
+  String(url).includes("/me")
+    ? jsonRes(200, meRecord)
+    : jsonRes(200, { min: "0.6.28", latest: "0.6.30", models: [{ id: "deepseek-v4.1-flash", name: "V4.1" }] });
 const usage = await hooks.auth.usage(async () => ({ type: "oauth", access: "jwt-b" }));
 assert.equal(usage.windows[0].limit, 15000);
 assert.match(usage.windows[0].display, /12000/);
+const loaded = await hooks.auth.loader(async () => ({ type: "oauth", access: "jwt-b" }));
+assert.equal(loaded.headers["x-client-version"], "0.6.30", "loader header carries the live version, not the fallback");
+const headerBag = {};
+await hooks["chat.headers"]({}, { headers: headerBag });
+assert.equal(headerBag["x-client-version"], core.currentClientVersion(), "chat.headers agrees with the loader");
+const proxied = await loaded.fetch("https://api.freepi.ai/v1/chat/completions", { method: "POST" });
+assert.equal(proxied.status, 200);
 const models = await hooks.provider.models();
 assert.ok(models["deepseek-v4.1-flash"], "dynamic catalogue reaches provider.models");
 

@@ -78,7 +78,7 @@ Magpie 的 provider 插件是 OpenCode v1 插件形态；这个插件是架在�
 
 - **Provider 声明。** `config` 把 provider 注册为 `@ai-sdk/openai-compatible`，`api: https://api.freepi.ai/v1`。
 - **登录。** `auth` 提供 GitHub 设备流作为 oauth 登录法，另有一个粘贴 JWT 的兜底法（适合手头已有令牌）。
-- **loader 的 fetch 本身就是反代。** free-pi 后端要求三样普通 OpenAI 客户端不会发的东西 —— `Authorization: Bearer <JWT>`、每装一份稳定的 `x-session-id`、`x-client-version`（服务器会拦低于最低版本的客户端）—— 这个 fetch 按账号逐个注入。
+- **loader 的 fetch 本身就是反代。** free-pi 后端要求三样普通 OpenAI 客户端不会发的东西 —— `Authorization: Bearer <JWT>`、每装一份稳定的 `x-session-id`、`x-client-version`（服务器会在模型路由之前用 HTTP 426 拦下低于最低版本的客户端）—— 这个 fetch 按账号逐个注入。版本号不再写死：它取自承载模型目录的同一个 `/client-version` 响应里的 `min`/`latest`，缓存约十分钟并按需刷新，内置常量只在查询失败时兜底。服务器以后提高门槛，不需要更新插件。
 - **实时目录。** `provider.models` 把 free-pi 无需鉴权的 `/client-version` 目录映射成 Magpie 的模型形态（上游没有 `/v1/models`）。
 - **额度上报。** `auth.usage` 读账号的 `/me` 记录，上报今天的窗口（已用 / 15,000 点、刷新时间、剩余美元）。
 
